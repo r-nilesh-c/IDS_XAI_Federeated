@@ -1,0 +1,24 @@
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+myenv/
+venv/
+env/
+
+# IDE & local tooling
+.vscode/
+.idea/
+.remote-code-express/
+
+# Local environment overrides
+.env
+
+# Large datasets and archives (keep small JSON configs & global checkpoint tracked)
+*.csv
+*.rar
+*.zip
+data/archive*/
+data/clients/*.csv

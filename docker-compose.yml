@@ -1,0 +1,98 @@
+# ==============================================================================
+# FedXAI-IDS: Distributed Edge Clients Docker Compose Orchestrator
+# ==============================================================================
+# Spins up 3 edge devices in isolated Docker containers with static bridge IPs
+# and exposed host ports (8001-8003) for live IDS, XAI & per-client dashboards.
+# ==============================================================================
+
+networks:
+  fedxai-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+
+x-client-base: &client-base
+  build:
+    context: .
+    dockerfile: Dockerfile.client
+  volumes:
+    - ./data/clients:/app/data/clients:ro
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  networks:
+    - fedxai-net
+  cap_add:
+    - NET_RAW
+    - NET_ADMIN
+  restart: on-failure
+
+services:
+  client-1:
+    <<: *client-base
+    container_name: fedxai-edge-1
+    ports:
+      - "8001:8000"
+    networks:
+      fedxai-net:
+        ipv4_address: 172.28.0.11
+    environment:
+      - SERVER_URL=${SERVER_URL:-http://host.docker.internal:5000}
+      - CLIENT_NAME=edge-docker-1
+      - CLIENT_IP=172.28.0.11
+      - IDS_PORT=8000
+      - HOST_PORT=8001
+      - ENABLE_PACKET_SNIFFER=true
+      - CSV_PATH=/app/data/clients/client_1_cicids2018.csv
+      - LOCAL_EPOCHS=${LOCAL_EPOCHS:-3}
+      - BATCH_SIZE=${BATCH_SIZE:-128}
+      - MAX_SAMPLES=${MAX_SAMPLES:-}
+      - POLL_INTERVAL=5
+      - MAX_RETRIES=20
+      - RETRY_DELAY=3
+
+  client-2:
+    <<: *client-base
+    container_name: fedxai-edge-2
+    ports:
+      - "8002:8000"
+    networks:
+      fedxai-net:
+        ipv4_address: 172.28.0.12
+    environment:
+      - SERVER_URL=${SERVER_URL:-http://host.docker.internal:5000}
+      - CLIENT_NAME=edge-docker-2
+      - CLIENT_IP=172.28.0.12
+      - IDS_PORT=8000
+      - HOST_PORT=8002
+      - ENABLE_PACKET_SNIFFER=true
+      - CSV_PATH=/app/data/clients/client_2_cicids2018.csv
+      - LOCAL_EPOCHS=${LOCAL_EPOCHS:-3}
+      - BATCH_SIZE=${BATCH_SIZE:-128}
+      - MAX_SAMPLES=${MAX_SAMPLES:-}
+      - POLL_INTERVAL=5
+      - MAX_RETRIES=20
+      - RETRY_DELAY=3
+
+  client-3:
+    <<: *client-base
+    container_name: fedxai-edge-3
+    ports:
+      - "8003:8000"
+    networks:
+      fedxai-net:
+        ipv4_address: 172.28.0.13
+    environment:
+      - SERVER_URL=${SERVER_URL:-http://host.docker.internal:5000}
+      - CLIENT_NAME=edge-docker-3
+      - CLIENT_IP=172.28.0.13
+      - IDS_PORT=8000
+      - HOST_PORT=8003
+      - ENABLE_PACKET_SNIFFER=true
+      - CSV_PATH=/app/data/clients/client_3_cicids2018.csv
+      - LOCAL_EPOCHS=${LOCAL_EPOCHS:-3}
+      - BATCH_SIZE=${BATCH_SIZE:-128}
+      - MAX_SAMPLES=${MAX_SAMPLES:-}
+      - POLL_INTERVAL=5
+      - MAX_RETRIES=20
+      - RETRY_DELAY=3

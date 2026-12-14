@@ -1,0 +1,30 @@
+# Directories to ignore
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache
+.vscode
+.idea
+
+# Large datasets and archives (these are mounted as volumes)
+*.rar
+*.zip
+data.rar
+data/*.csv
+data/archive*
+data/cicids2018.csv
+data/ciciot2023.csv
+data/global_ids_model.pt
+
+# Server-only components (not needed in client containers)
+dashboard/
+fl_server/
+run_server.py
+split_data.py
+
+# Documentation & misc
+*.md

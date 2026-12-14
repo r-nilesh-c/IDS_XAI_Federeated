@@ -1,0 +1,34 @@
+# ==============================================================================
+# FedXAI-IDS: Federated Edge Client Dockerfile
+# ==============================================================================
+FROM python:3.10-slim
+
+# Prevent bytecode caching and ensure real-time logging output
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
+
+WORKDIR /app
+
+# Install minimal system tools (curl for healthchecks)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install client dependencies (CPU-optimized PyTorch wheel)
+COPY requirements-client.txt /app/
+RUN pip install --no-cache-dir -r requirements-client.txt
+
+# Copy source code and entrypoints
+COPY src/ /app/src/
+COPY fl_client/ /app/fl_client/
+COPY run_client.py /app/run_client.py
+
+# Mount point for client datasets
+RUN mkdir -p /app/data/clients
+
+# Expose Live IDS Traffic Inspector port
+EXPOSE 8000
+
+# Default entrypoint runs the edge client application
+ENTRYPOINT ["python", "run_client.py"]
