@@ -62,6 +62,51 @@ class LocalDatasetManager:
     """
 
     @staticmethod
+    def load_sanitized_features_and_labels(
+        csv_path: str,
+        bcoa_feature_names: List[str],
+        label_col: str,
+        max_samples: Optional[int] = None,
+    ) -> Tuple[pd.DataFrame, np.ndarray, np.ndarray]:
+        """Reads CSV once, validates BCOA schema, and returns (df, sanitized_X_float64, y_int64)."""
+        logger.info(f"Loading local dataset from {csv_path} (max_samples={max_samples})...")
+        read_kwargs = {"low_memory": False}
+        if max_samples:
+            read_kwargs["nrows"] = max_samples
+        df = pd.read_csv(csv_path, **read_kwargs)
+
+        missing = [f for f in bcoa_feature_names if f not in df.columns]
+        if missing:
+            raise ValueError(
+                f"Client dataset is missing {len(missing)} BCOA features specified by server: {missing[:5]}..."
+            )
+        if label_col not in df.columns:
+            raise ValueError(f"Label column '{label_col}' not found in client CSV.")
+
+        feat_df = df[bcoa_feature_names].copy()
+        for col in bcoa_feature_names:
+            feat_df[col] = pd.to_numeric(feat_df[col], errors="coerce")
+        feat_df = feat_df.replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        X_raw = np.nan_to_num(feat_df.values.astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+        y = pd.to_numeric(df[label_col], errors="coerce").fillna(0).values.astype(np.int64)
+        return df, X_raw, y
+
+    @staticmethod
+    def compute_local_scaler_stats(
+        X_raw: np.ndarray,
+        test_size: float = 0.2,
+        seed: int = 42,
+    ) -> Tuple[int, List[float], List[float]]:
+        """Computes local (count, sum, sum_sq) over local training rows only (zero test leakage, zero raw data shared)."""
+        indices = np.arange(len(X_raw))
+        train_idx, _ = train_test_split(indices, test_size=test_size, random_state=seed)
+        X_tr = np.asarray(X_raw[train_idx], dtype=np.float64)
+        sample_count = int(X_tr.shape[0])
+        feat_sum = np.sum(X_tr, axis=0).tolist()
+        feat_sum_sq = np.sum(np.square(X_tr), axis=0).tolist()
+        return sample_count, feat_sum, feat_sum_sq
+
+    @staticmethod
     def prepare_client_dataloaders(
         csv_path: str,
         bcoa_feature_names: List[str],
@@ -73,48 +118,34 @@ class LocalDatasetManager:
         seed: int = 42,
         scaler_mean: Optional[List[float]] = None,
         scaler_scale: Optional[List[float]] = None,
+        preloaded_data: Optional[Tuple[pd.DataFrame, np.ndarray, np.ndarray]] = None,
     ) -> Tuple[Dict[str, DataLoader], np.ndarray, int]:
         """
         Loads CSV, extracts only BCOA features in exact specified order,
         performs scaling and splits into train/val/test loaders.
         """
-        logger.info(f"Loading local dataset from {csv_path} (max_samples={max_samples})...")
-        read_kwargs = {"low_memory": False}
-        if max_samples:
-            read_kwargs["nrows"] = max_samples
-        df = pd.read_csv(csv_path, **read_kwargs)
-
-        # Verify that all BCOA features exist in client dataset
-        missing = [f for f in bcoa_feature_names if f not in df.columns]
-        if missing:
-            raise ValueError(
-                f"Client dataset is missing {len(missing)} BCOA features specified by server: {missing[:5]}..."
+        if preloaded_data is not None:
+            df, X_raw, y = preloaded_data
+        else:
+            df, X_raw, y = LocalDatasetManager.load_sanitized_features_and_labels(
+                csv_path=csv_path,
+                bcoa_feature_names=bcoa_feature_names,
+                label_col=label_col,
+                max_samples=max_samples,
             )
 
-        if label_col not in df.columns:
-            raise ValueError(f"Label column '{label_col}' not found in client CSV.")
-
-        # Extract strictly in BCOA order
-        feat_df = df[bcoa_feature_names].copy()
-
-        # Numeric sanitization
-        for col in bcoa_feature_names:
-            feat_df[col] = pd.to_numeric(feat_df[col], errors="coerce")
-        feat_df = feat_df.replace([np.inf, -np.inf], np.nan).fillna(0.0)
-
-        # Feature scaling (prefer shared global scaler stats so all clients normalize identically)
+        # Feature scaling (prefer shared global scaler stats aggregated federatedly by FL server)
         scaler = StandardScaler()
         if scaler_mean is not None and scaler_scale is not None and len(scaler_mean) == len(bcoa_feature_names):
             scaler.mean_ = np.array(scaler_mean, dtype=np.float64)
             scaler.scale_ = np.array(scaler_scale, dtype=np.float64)
             scaler.var_ = scaler.scale_ ** 2
             scaler.n_features_in_ = len(bcoa_feature_names)
-            X = scaler.transform(feat_df.values).astype(np.float32)
+            X = scaler.transform(X_raw).astype(np.float32)
             logger.info("Applied shared global StandardScaler stats from FL server.")
         else:
-            X = scaler.fit_transform(feat_df.values).astype(np.float32)
+            X = scaler.fit_transform(X_raw).astype(np.float32)
         LocalDatasetManager.last_scaler = scaler
-        y = pd.to_numeric(df[label_col], errors="coerce").fillna(0).values.astype(np.int64)
 
         # Train/val/test split
         X_train, X_test, y_train, y_test = train_test_split(

@@ -152,6 +152,30 @@ class ServerCommunicator:
         )
         return config
 
+    def submit_scaler_stats(
+        self,
+        sample_count: int,
+        feature_sum: List[float],
+        feature_sum_sq: List[float],
+    ) -> dict:
+        """
+        POST /api/scaler-stats
+
+        Submits local sufficient statistics (count, sum, sum-of-squares) so the
+        server can compute the exact global StandardScaler without touching raw data.
+        """
+        if self.client_id is None:
+            raise RuntimeError("Client not registered. Call register() first.")
+
+        payload = {
+            "client_id": self.client_id,
+            "sample_count": int(sample_count),
+            "feature_sum": feature_sum,
+            "feature_sum_sq": feature_sum_sq,
+        }
+        resp = self._request("POST", "/api/scaler-stats", json=payload)
+        return resp.json()
+
     # ── 3. Download Global Model Weights ──────────────────────────────────────
 
     def fetch_global_model(self) -> Tuple[List[np.ndarray], dict]:

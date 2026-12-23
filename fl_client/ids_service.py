@@ -517,7 +517,10 @@ def start_ids_service(
             ids_port=port,
             target_port_only=(port if sniff_port_only else None),
         )
-        sniffer.start()
+        sniffer.start(
+            iface=os.environ.get("SNIFF_IFACE") or None,
+            client_ip=client_ip,
+        )
         ids_state.sniffer = sniffer
 
     def _run():
@@ -562,11 +565,27 @@ _CLIENT_DASHBOARD_HTML = """<!DOCTYPE html>
     tr.selected { background: rgba(56, 189, 248, 0.14); }
     .pill-atk { background: rgba(239,68,68,.18); color: #fca5a5; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 0.78rem; }
     .pill-ok { background: rgba(34,197,94,.18); color: #86efac; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 0.78rem; }
-    .xai-bar-row { display: grid; grid-template-columns: 145px 1fr 78px; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 0.82rem; }
-    .bar-track { background: #1f2937; height: 14px; border-radius: 4px; overflow: hidden; position: relative; }
-    .bar-fill-pos { background: var(--red); height: 100%; border-radius: 4px; }
-    .bar-fill-neg { background: var(--blue); height: 100%; border-radius: 4px; }
-    .summary-box { background: #0f172a; border-left: 3px solid var(--accent); padding: 10px 12px; border-radius: 6px; font-size: 0.86rem; margin-bottom: 12px; color: #cbd5e1; }
+    .xai-legend { display: flex; justify-content: space-between; align-items: center; font-size: 0.76rem; color: var(--muted); margin: 8px 0 10px 0; padding: 6px 10px; background: #0f172a; border-radius: 6px; border: 1px solid var(--border); gap: 8px; flex-wrap: wrap; }
+    .legend-dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+    .xai-prob-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
+    .prob-pill { font-size: 0.76rem; padding: 3px 9px; border-radius: 999px; background: #0f172a; border: 1px solid var(--border); color: #cbd5e1; }
+    .prob-pill.top-atk { border-color: rgba(239,68,68,.5); background: rgba(239,68,68,.15); color: #fca5a5; font-weight: 600; }
+    .prob-pill.top-ok { border-color: rgba(34,197,94,.5); background: rgba(34,197,94,.15); color: #86efac; font-weight: 600; }
+    .xai-bar-row { display: grid; grid-template-columns: minmax(175px, 1.15fr) 1fr 94px; align-items: center; gap: 10px; margin-bottom: 9px; font-size: 0.82rem; }
+    .xai-feat-title { font-weight: 600; color: #e5e7eb; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .xai-val-chip { font-family: monospace; font-size: 0.74rem; padding: 1px 6px; border-radius: 4px; background: #1e293b; color: #7dd3fc; border: 1px solid #334155; white-space: nowrap; }
+    .xai-feat-sub { font-size: 0.72rem; color: var(--muted); margin-top: 1px; }
+    .div-track { display: grid; grid-template-columns: 1fr 2px 1fr; align-items: center; background: #0f172a; border: 1px solid #1f2937; height: 18px; border-radius: 5px; overflow: hidden; }
+    .div-half-left { display: flex; justify-content: flex-end; height: 100%; }
+    .div-half-right { display: flex; justify-content: flex-start; height: 100%; }
+    .div-axis { width: 2px; height: 100%; background: #475569; }
+    .bar-fill-atk { background: linear-gradient(90deg, #dc2626, #ef4444); height: 100%; border-radius: 0 3px 3px 0; }
+    .bar-fill-ok { background: linear-gradient(90deg, #16a34a, #22c55e); height: 100%; border-radius: 0 3px 3px 0; }
+    .bar-fill-neg { background: linear-gradient(90deg, #60a5fa, #3b82f6); height: 100%; border-radius: 3px 0 0 3px; }
+    .xai-impact { text-align: right; font-family: monospace; font-size: 0.76rem; font-weight: 600; white-space: nowrap; }
+    .summary-box { background: #0f172a; border-left: 3px solid var(--accent); padding: 10px 12px; border-radius: 6px; font-size: 0.85rem; line-height: 1.45; margin-bottom: 10px; color: #cbd5e1; }
+    .btn-mini { background: #1e293b; color: var(--accent); border: 1px solid #334155; border-radius: 6px; padding: 3px 9px; font-size: 0.75rem; cursor: pointer; }
+    .btn-mini:hover { background: #334155; }
     .scroll-box { max-height: 360px; overflow-y: auto; }
     .dist-row { display: flex; justify-content: space-between; font-size: 0.82rem; padding: 4px 0; border-bottom: 1px dashed #1f2937; }
   </style>
@@ -607,8 +626,16 @@ _CLIENT_DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <h3>🔍 On-Device XAI Feature Attribution</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
+          <h3 style="margin:0;">🔍 On-Device XAI Decision Breakdown</h3>
+          <button class="btn-mini" id="followBtn" onclick="followLatest()" style="display:none;">Live Follow Latest</button>
+        </div>
+        <div class="xai-prob-row" id="xaiProbs"></div>
         <div class="summary-box" id="xaiSummary">Waiting for inspected traffic... Send flows or click an event on the left to inspect why the model made its decision.</div>
+        <div class="xai-legend" id="xaiLegend">
+          <span><span class="legend-dot" style="background:#3b82f6"></span>◀ Pushes AGAINST prediction (counter-evidence)</span>
+          <span><span class="legend-dot" style="background:#ef4444"></span>Pushes FOR prediction (main evidence) ▶</span>
+        </div>
         <div id="xaiBars"></div>
       </div>
     </div>
@@ -632,30 +659,75 @@ _CLIENT_DASHBOARD_HTML = """<!DOCTYPE html>
 
 <script>
 let selectedEventId = null;
+let autoFollowLatest = true;
 
 function fmtTime(ts) {
   return new Date(ts * 1000).toLocaleTimeString();
 }
 
+function fmtRawVal(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  if (Math.abs(n) >= 1000) return n.toLocaleString(undefined, { maximumFractionDigits: 1 });
+  return Number.isInteger(n) ? String(n) : n.toFixed(2);
+}
+
 function renderXAI(ev) {
   if (!ev) return;
+  const verdictColor = ev.is_attack ? "#ef4444" : "#22c55e";
+  const topProbs = Object.entries(ev.top_probabilities || {}).sort((a, b) => b[1] - a[1]);
+  document.getElementById("xaiProbs").innerHTML = topProbs.map(([cls, p], idx) => {
+    const clsStyle = idx === 0 ? (ev.is_attack ? "top-atk" : "top-ok") : "";
+    return `<span class="prob-pill ${clsStyle}">${cls}: ${(p * 100).toFixed(1)}%</span>`;
+  }).join("");
+
   document.getElementById("xaiSummary").innerHTML =
     `<strong>Event #${ev.event_id}</strong> (${ev.source_ip}) &mdash; ` +
     (ev.xai_summary || `Predicted <b>${ev.threat_type}</b> (${(ev.confidence*100).toFixed(1)}%)`);
+
+  document.getElementById("xaiLegend").innerHTML =
+    `<span><span class="legend-dot" style="background:#3b82f6"></span>◀ Pushes AGAINST '${ev.threat_type}'</span>` +
+    `<span><span class="legend-dot" style="background:${verdictColor}"></span>Pushes FOR '${ev.threat_type}' ▶</span>`;
+
   const feats = ev.xai_top_features || [];
   if (!feats.length) {
     document.getElementById("xaiBars").innerHTML = "<div style='color:#9ca3af;font-size:.85rem'>No attribution vector available.</div>";
     return;
   }
+
   const maxAbs = Math.max(...feats.map(f => Math.abs(f.attribution)), 1e-6);
+  const sumTopAbs = feats.reduce((acc, f) => acc + Math.abs(f.attribution), 0) || 1e-6;
+  const posBarClass = ev.is_attack ? "bar-fill-atk" : "bar-fill-ok";
+
   document.getElementById("xaiBars").innerHTML = feats.map(f => {
-    const pct = Math.min(100, Math.round((Math.abs(f.attribution) / maxAbs) * 100));
-    const cls = f.attribution >= 0 ? "bar-fill-pos" : "bar-fill-neg";
-    const sign = f.attribution >= 0 ? "+" : "";
-    return `<div class="xai-bar-row">
-      <div title="Raw value: ${f.raw_val}">${f.feature}</div>
-      <div class="bar-track"><div class="${cls}" style="width:${pct}%"></div></div>
-      <div style="text-align:right;font-family:monospace">${sign}${f.attribution.toFixed(4)}</div>
+    const attr = Number(f.attribution) || 0;
+    const isPos = attr >= 0;
+    const barPct = Math.min(100, Math.round((Math.abs(attr) / maxAbs) * 100));
+    const sharePct = (f.influence_pct !== undefined) ? Number(f.influence_pct) : ((Math.abs(attr) / sumTopAbs) * 100);
+    const featTitle = f.label || f.feature;
+    const dispVal = f.display_val || fmtRawVal(f.raw_val);
+    const subParts = [];
+    if (featTitle !== f.feature) subParts.push(f.feature);
+    if (f.level_hint) subParts.push(f.level_hint);
+    const subText = subParts.join(" • ") || `z-score: ${(Number(f.val) || 0).toFixed(2)}`;
+    const impactText = isPos ? `${sharePct.toFixed(1)}% FOR` : `${sharePct.toFixed(1)}% AGAINST`;
+    const impactColor = isPos ? verdictColor : "#60a5fa";
+    const tip = `${f.feature} = ${f.raw_val} | Expected Gradients logit shift: ${attr >= 0 ? "+" : ""}${attr.toFixed(4)}`;
+
+    const leftBar = !isPos ? `<div class="bar-fill-neg" style="width:${barPct}%"></div>` : "";
+    const rightBar = isPos ? `<div class="${posBarClass}" style="width:${barPct}%"></div>` : "";
+
+    return `<div class="xai-bar-row" title="${tip}">
+      <div>
+        <div class="xai-feat-title"><span>${featTitle}</span><span class="xai-val-chip">${dispVal}</span></div>
+        <div class="xai-feat-sub">${subText}</div>
+      </div>
+      <div class="div-track">
+        <div class="div-half-left">${leftBar}</div>
+        <div class="div-axis"></div>
+        <div class="div-half-right">${rightBar}</div>
+      </div>
+      <div class="xai-impact" style="color:${impactColor}">${impactText}</div>
     </div>`;
   }).join("");
 }
@@ -697,9 +769,10 @@ async function refreshAll() {
       .map(([k,v]) => `<div class="dist-row"><span>${k}</span><b>${v.toLocaleString()}</b></div>`).join("");
 
     const events = (stats.recent_events || []).slice().reverse();
-    if (events.length && selectedEventId === null) {
+    if (events.length && (autoFollowLatest || selectedEventId === null)) {
       selectedEventId = events[0].event_id;
     }
+    document.getElementById("followBtn").style.display = autoFollowLatest ? "none" : "inline-block";
     const tbody = document.getElementById("eventsBody");
     tbody.innerHTML = events.map(ev => {
       const pill = ev.is_attack ? `<span class="pill-atk">ATTACK</span>` : `<span class="pill-ok">BENIGN</span>`;
@@ -720,6 +793,13 @@ async function refreshAll() {
 
 async function selectEvent(id) {
   selectedEventId = id;
+  autoFollowLatest = false;
+  await refreshAll();
+}
+
+async function followLatest() {
+  autoFollowLatest = true;
+  selectedEventId = null;
   await refreshAll();
 }
 

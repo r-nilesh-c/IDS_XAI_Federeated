@@ -311,7 +311,15 @@ with tab4:
                         feats = random.choice(profiles[lbl])
                         res = send_flow_sample(selected_target_url, lbl, feats)
                         top_xai = res.get("xai_top_features", [])
-                        top_drv = f"{top_xai[0]['feature']} ({top_xai[0]['attribution']:+.3f})" if top_xai else "N/A"
+                        if top_xai:
+                            t0 = top_xai[0]
+                            top_drv = (
+                                f"{t0.get('label', t0['feature'])}={t0['display_val']} ({t0['influence_pct']:.0f}%)"
+                                if "display_val" in t0 and "influence_pct" in t0
+                                else f"{t0['feature']} ({t0['attribution']:+.3f})"
+                            )
+                        else:
+                            top_drv = "N/A"
                         sim_results.append({
                             "#": idx + 1,
                             "Sent Traffic": lbl,
@@ -340,7 +348,15 @@ with tab4:
             for a in reversed(alerts_list[-30:]):
                 ts_str = time.strftime("%H:%M:%S", time.localtime(a.get("timestamp", time.time())))
                 top_xai = a.get("xai_top_features", [])
-                top_driver = f"{top_xai[0]['feature']} ({top_xai[0]['attribution']:+.3f})" if top_xai else "N/A"
+                if top_xai:
+                    t0 = top_xai[0]
+                    top_driver = (
+                        f"{t0.get('label', t0['feature'])}={t0['display_val']} ({t0['influence_pct']:.0f}%)"
+                        if "display_val" in t0 and "influence_pct" in t0
+                        else f"{t0['feature']} ({t0['attribution']:+.3f})"
+                    )
+                else:
+                    top_driver = "N/A"
                 alert_rows.append({
                     "Time": ts_str,
                     "Monitored Device": a.get("device_name"),

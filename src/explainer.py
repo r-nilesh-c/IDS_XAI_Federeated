@@ -31,6 +31,98 @@ CICIDS2018_CLASS_NAMES = [
 ]
 
 
+FEATURE_METADATA = {
+    "Dst Port": ("Destination Port", "port"),
+    "Protocol": ("IP Protocol", "proto"),
+    "Flow Duration": ("Flow Duration", "us"),
+    "TotLen Fwd Pkts": ("Outbound Bytes Total", "bytes"),
+    "TotLen Bwd Pkts": ("Inbound Bytes Total", "bytes"),
+    "Fwd Pkt Len Max": ("Max Outbound Packet", "bytes"),
+    "Bwd Pkt Len Min": ("Min Inbound Packet", "bytes"),
+    "Bwd Pkt Len Mean": ("Avg Inbound Packet", "bytes"),
+    "Bwd Pkt Len Std": ("Inbound Size Spread", "bytes"),
+    "Flow Byts/s": ("Traffic Throughput", "rate_bytes"),
+    "Fwd IAT Tot": ("Outbound Span Time", "us"),
+    "Fwd IAT Std": ("Outbound Timing Jitter", "us"),
+    "Fwd IAT Min": ("Min Outbound Gap", "us"),
+    "Bwd IAT Tot": ("Inbound Span Time", "us"),
+    "Bwd IAT Max": ("Max Inbound Gap", "us"),
+    "Bwd IAT Min": ("Min Inbound Gap", "us"),
+    "Fwd PSH Flags": ("Outbound PSH Flag", "flag"),
+    "Bwd PSH Flags": ("Inbound PSH Flag", "flag"),
+    "Fwd URG Flags": ("Outbound URG Flag", "flag"),
+    "Bwd URG Flags": ("Inbound URG Flag", "flag"),
+    "Fwd Header Len": ("Outbound Header Bytes", "bytes"),
+    "Fwd Pkts/s": ("Outbound Packet Rate", "rate_pkt"),
+    "Bwd Pkts/s": ("Inbound Packet Rate", "rate_pkt"),
+    "Pkt Len Min": ("Min Packet Size", "bytes"),
+    "Pkt Len Max": ("Max Packet Size", "bytes"),
+    "Pkt Len Std": ("Packet Size Spread", "bytes"),
+    "Pkt Len Var": ("Packet Size Variance", "num"),
+    "SYN Flag Cnt": ("TCP SYN Flag", "flag"),
+    "ACK Flag Cnt": ("TCP ACK Flag", "flag"),
+    "URG Flag Cnt": ("TCP URG Flag", "flag"),
+    "Down/Up Ratio": ("Download/Upload Ratio", "ratio"),
+    "Pkt Size Avg": ("Avg Packet Size", "bytes"),
+    "Bwd Blk Rate Avg": ("Inbound Bulk Rate", "rate_bytes"),
+    "Subflow Fwd Pkts": ("Outbound Packets", "pkts"),
+    "Init Fwd Win Byts": ("Initial TCP Window", "bytes"),
+    "Fwd Seg Size Min": ("Min TCP Header Size", "bytes"),
+    "Active Mean": ("Active Burst Avg", "us"),
+    "Active Std": ("Active Burst Spread", "us"),
+    "Active Max": ("Longest Active Burst", "us"),
+}
+
+
+def _format_feature_value(fname: str, raw_val: float) -> tuple[str, str]:
+    """Returns (human_label, formatted_value_with_units) for a flow feature."""
+    label, kind = FEATURE_METADATA.get(fname, (fname, "num"))
+    val = float(raw_val)
+    if kind == "port":
+        return label, str(int(round(val)))
+    if kind == "proto":
+        proto_map = {6: "TCP (6)", 17: "UDP (17)", 1: "ICMP (1)"}
+        return label, proto_map.get(int(round(val)), f"Proto {int(round(val))}")
+    if kind == "flag":
+        return label, "Set (1)" if val >= 0.5 else "Not set (0)"
+    if kind == "us":
+        if abs(val) >= 1_000_000:
+            return label, f"{val / 1_000_000:.2f} s"
+        if abs(val) >= 1_000:
+            return label, f"{val / 1_000:.1f} ms"
+        return label, f"{val:.0f} us"
+    if kind == "bytes":
+        if abs(val) >= 1_048_576:
+            return label, f"{val / 1_048_576:.2f} MB"
+        if abs(val) >= 1_024:
+            return label, f"{val / 1_024:.1f} KB"
+        return label, f"{val:.0f} B"
+    if kind == "rate_bytes":
+        if abs(val) >= 1_024:
+            return label, f"{val / 1_024:.1f} KB/s"
+        return label, f"{val:.0f} B/s"
+    if kind == "rate_pkt":
+        return label, f"{val:,.1f} pkt/s" if abs(val) < 100 else f"{val:,.0f} pkt/s"
+    if kind == "pkts":
+        return label, f"{int(round(val))} pkts"
+    if kind == "ratio":
+        return label, f"{val:.2f}x"
+    return label, (f"{val:.0f}" if abs(val) >= 100 else f"{val:.2f}")
+
+
+def _describe_zscore(z_val: float) -> str:
+    """Translates standardized z-score into a concise relative-level hint."""
+    if z_val >= 1.5:
+        return "much higher than baseline"
+    if z_val >= 0.4:
+        return "above baseline"
+    if z_val <= -1.5:
+        return "much lower than baseline"
+    if z_val <= -0.4:
+        return "below baseline"
+    return "near baseline"
+
+
 class IDSExplainer:
     """
     Explainable AI (XAI) Feature Attribution Engine for FedXAI-IDS.
@@ -140,18 +232,29 @@ class IDSExplainer:
             target_class_idx=pred_class_idx,
         )
 
+        total_abs_attr = float(np.sum(np.abs(class_attr))) or 1e-8
+
         feature_importance = []
         for i, fname in enumerate(self.feature_names):
             attr_val = float(class_attr[i])
+            z_val = float(sample_vector[0, i])
             raw_val = (
                 float(raw_vector.reshape(-1)[i])
                 if raw_vector is not None
-                else float(sample_vector[0, i])
+                else z_val
             )
+            label, display_val = _format_feature_value(fname, raw_val)
+            influence_pct = round((abs(attr_val) / total_abs_attr) * 100.0, 1)
+            level_hint = _describe_zscore(z_val)
             feature_importance.append(
                 {
                     "feature": fname,
-                    "val": float(sample_vector[0, i]),
+                    "label": label,
+                    "display_val": display_val,
+                    "level_hint": level_hint,
+                    "direction": "supports" if attr_val >= 0 else "opposes",
+                    "influence_pct": influence_pct,
+                    "val": z_val,
                     "raw_val": raw_val,
                     "attribution": attr_val,
                     "shap_val": attr_val,
@@ -162,14 +265,28 @@ class IDSExplainer:
         feature_importance.sort(key=lambda x: x["abs_shap"], reverse=True)
         top_features = feature_importance[:top_k]
 
-        top_3_desc = ", ".join(
-            f"{item['feature']} ({item['attribution']:+.3f})"
-            for item in top_features[:3]
-        )
-        summary = (
-            f"Classified as '{pred_label}' ({confidence:.1%} confidence); "
-            f"top contributing flow features: {top_3_desc}."
-        )
+        supporting = [f for f in top_features if f["attribution"] > 0][:3]
+        opposing = [f for f in top_features if f["attribution"] < 0][:2]
+
+        if supporting:
+            sup_desc = ", ".join(
+                f"{f['label']} = {f['display_val']} ({f['influence_pct']:.0f}%)"
+                for f in supporting
+            )
+            summary = (
+                f"Classified as '{pred_label}' ({confidence:.1%} confidence). "
+                f"Main evidence FOR '{pred_label}': {sup_desc}."
+            )
+        else:
+            summary = (
+                f"Classified as '{pred_label}' ({confidence:.1%} confidence) based on baseline flow match."
+            )
+
+        if opposing:
+            opp_desc = ", ".join(
+                f"{f['label']} = {f['display_val']}" for f in opposing
+            )
+            summary += f" Counter-evidence AGAINST '{pred_label}': {opp_desc}."
 
         all_probs = {
             (self.class_names[i] if i < len(self.class_names) else f"Class_{i}"): float(probs[i])

@@ -20,6 +20,7 @@ import os
 import socket
 import sys
 import time
+from urllib.parse import urlparse
 
 from fl_client.communicator import ServerCommunicator
 from fl_client.config import (
@@ -41,7 +42,19 @@ logging.basicConfig(
 logger = logging.getLogger("fl_client.main")
 
 
-def _resolve_local_ip() -> str:
+def _resolve_local_ip(server_url: str = None) -> str:
+    """Resolve outbound local IP used to reach the FL server (avoids 127.0.1.1 on Linux)."""
+    if server_url:
+        try:
+            parsed = urlparse(server_url)
+            target_host = parsed.hostname
+            target_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            if target_host and target_host not in ("localhost", "127.0.0.1"):
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.connect((target_host, target_port))
+                    return s.getsockname()[0]
+        except Exception:
+            pass
     try:
         return socket.gethostbyname(socket.gethostname())
     except Exception:
@@ -54,10 +67,12 @@ def run_client(
     csv_path: str = LOCAL_CSV_PATH,
     local_epochs: int = LOCAL_EPOCHS,
     max_samples: int = MAX_SAMPLES,
+    ids_port: int = None,
 ):
-    client_ip = os.environ.get("CLIENT_IP") or _resolve_local_ip()
-    host_port = int(os.environ.get("HOST_PORT", "8000"))
-    ids_port = int(os.environ.get("IDS_PORT", "8000"))
+    client_ip = os.environ.get("CLIENT_IP") or _resolve_local_ip(server_url)
+    resolved_ids_port = int(ids_port) if ids_port is not None else int(os.environ.get("IDS_PORT", "8000"))
+    host_port = int(os.environ.get("HOST_PORT", str(resolved_ids_port)))
+    ids_port = resolved_ids_port
 
     print("=" * 65)
     print("      FedXAI-IDS: Distributed Federated Edge Client Node       ")
@@ -112,16 +127,51 @@ def run_client(
             f"  • Total FL Rounds : {total_rounds}"
         )
 
-        # 3. Load & Align Local Client Data strictly to BCOA features
+        # 3. Load Local Data & Compute Privacy-Preserving Federated StandardScaler
         logger.info("[STEP 3] Aligning local dataset with global BCOA feature set...")
+        preloaded = LocalDatasetManager.load_sanitized_features_and_labels(
+            csv_path=csv_path,
+            bcoa_feature_names=bcoa_features,
+            label_col=label_col,
+            max_samples=max_samples,
+        )
+        _, X_raw, _ = preloaded
+
+        scaler_mean = server_cfg.get("scaler_mean")
+        scaler_scale = server_cfg.get("scaler_scale")
+        if scaler_mean is None or scaler_scale is None or not server_cfg.get("scaler_ready", False):
+            sc_count, sc_sum, sc_sum_sq = LocalDatasetManager.compute_local_scaler_stats(X_raw)
+            logger.info(
+                f"Submitting local scaler sufficient stats (n={sc_count:,}) to FL Server..."
+            )
+            sc_resp = communicator.submit_scaler_stats(sc_count, sc_sum, sc_sum_sq)
+            scaler_mean = sc_resp.get("scaler_mean")
+            scaler_scale = sc_resp.get("scaler_scale")
+
+            if not sc_resp.get("scaler_ready", False):
+                logger.info(
+                    f"Waiting for peer clients to submit local scaler stats "
+                    f"({sc_resp.get('clients_submitted', 0)}/{sc_resp.get('required_clients', '?')})..."
+                )
+            while scaler_mean is None or scaler_scale is None:
+                communicator.send_heartbeat(status="scaler_sync")
+                time.sleep(2)
+                cfg_poll = communicator.fetch_config()
+                if cfg_poll.get("scaler_ready") and cfg_poll.get("scaler_mean") and cfg_poll.get("scaler_scale"):
+                    scaler_mean = cfg_poll["scaler_mean"]
+                    scaler_scale = cfg_poll["scaler_scale"]
+                    logger.info(f"Global federated StandardScaler received ({cfg_poll.get('scaler_source')}).")
+                    break
+
         dataloaders, class_priors, num_train_samples = LocalDatasetManager.prepare_client_dataloaders(
             csv_path=csv_path,
             bcoa_feature_names=bcoa_features,
             label_col=label_col,
             num_classes=num_classes,
             max_samples=max_samples,
-            scaler_mean=server_cfg.get("scaler_mean"),
-            scaler_scale=server_cfg.get("scaler_scale"),
+            scaler_mean=scaler_mean,
+            scaler_scale=scaler_scale,
+            preloaded_data=preloaded,
         )
 
         # 4. Initialize Local Model Trainer & Hook Live IDS Engine
@@ -314,6 +364,7 @@ def main():
     parser.add_argument("--csv-path", type=str, default=LOCAL_CSV_PATH, help="Path to local client CSV dataset")
     parser.add_argument("--epochs", type=int, default=LOCAL_EPOCHS, help="Local epochs per round")
     parser.add_argument("--max-samples", type=int, default=MAX_SAMPLES, help="Max rows to read from CSV (None = all)")
+    parser.add_argument("--ids-port", type=int, default=None, help="Local port for this client's IDS & XAI dashboard (default: IDS_PORT env or 8000)")
 
     args = parser.parse_args()
     run_client(
@@ -322,6 +373,7 @@ def main():
         csv_path=args.csv_path,
         local_epochs=args.epochs,
         max_samples=args.max_samples,
+        ids_port=args.ids_port,
     )
 
 

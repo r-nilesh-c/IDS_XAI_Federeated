@@ -9,6 +9,7 @@ TCP flags, and window sizes) for real-time PyTorch + XAI classification.
 """
 
 import logging
+import os
 import threading
 import time
 from typing import Callable, Dict, List, Optional, Any
@@ -410,7 +411,40 @@ class LivePacketSniffer:
             for acc in to_flush:
                 self._emit_flow(acc)
 
-    def start(self, iface: Optional[str] = None) -> bool:
+    def _select_sniff_interface(
+        self, iface: Optional[str] = None, client_ip: Optional[str] = None
+    ) -> tuple[Any, str]:
+        """Select the capture interface(s) cleanly across Linux/Docker and Windows."""
+        if iface:
+            return iface, str(iface)
+
+        # On Windows, passing all \Device\NPF_{...} virtual/disconnected adapters fails;
+        # bind specifically to the active interface matching client_ip (or Scapy's default iface).
+        if os.name == "nt":
+            ifaces_obj = getattr(conf, "ifaces", None)
+            iface_list = list(ifaces_obj.values()) if hasattr(ifaces_obj, "values") else []
+
+            if client_ip and not client_ip.startswith("127."):
+                for dev in iface_list:
+                    dev_ip = getattr(dev, "ip", None)
+                    ips_map = getattr(dev, "ips", None)
+                    ipv4s = ips_map.get(4, []) if isinstance(ips_map, dict) else []
+                    if dev_ip == client_ip or client_ip in ipv4s:
+                        label = getattr(dev, "name", None) or getattr(dev, "description", None) or str(dev)
+                        return dev, f"{label} ({client_ip})"
+
+            default_dev = getattr(conf, "iface", None)
+            label = getattr(default_dev, "name", None) or str(default_dev)
+            return default_dev, label
+
+        if get_if_list is not None:
+            ifaces = [i for i in get_if_list() if i != "lo"]
+            if ifaces:
+                return ifaces, ",".join(ifaces)
+
+        return None, str(getattr(conf, "iface", "auto"))
+
+    def start(self, iface: Optional[str] = None, client_ip: Optional[str] = None) -> bool:
         if not _SCAPY_AVAILABLE:
             self.enabled = False
             self.status_message = f"scapy_unavailable: {_SCAPY_IMPORT_ERR}"
@@ -418,13 +452,7 @@ class LivePacketSniffer:
             return False
 
         try:
-            if iface is None and get_if_list is not None:
-                ifaces = [i for i in get_if_list() if i != "lo"]
-                sniff_iface = ifaces if ifaces else None
-                chosen_iface = ",".join(ifaces) if ifaces else str(conf.iface)
-            else:
-                sniff_iface = iface
-                chosen_iface = iface or str(conf.iface)
+            sniff_iface, chosen_iface = self._select_sniff_interface(iface=iface, client_ip=client_ip)
             self.interface_name = chosen_iface
             self._running = True
             # Avoid kernel BPF `filter=` so Scapy uses pure AF_PACKET without needing libpcap.so;
@@ -445,13 +473,20 @@ class LivePacketSniffer:
                 )
             )
             if not sniffer_alive:
-                raise RuntimeError("AsyncSniffer thread exited immediately after startup")
+                inner_err = getattr(self._sniffer, "exception", None)
+                detail = f": {inner_err}" if inner_err else ""
+                hint = (
+                    " (Windows requires Npcap installed in WinPcap API-compatible mode and Administrator privileges, or SNIFF_IFACE override)"
+                    if os.name == "nt"
+                    else ""
+                )
+                raise RuntimeError(f"AsyncSniffer thread exited immediately after startup{detail}{hint}")
 
             self._flusher_thread = threading.Thread(target=self._flush_loop, daemon=True)
             self._flusher_thread.start()
             self.enabled = True
             self.status_message = f"active_sniffing ({chosen_iface})"
-            logger.info(f"📡 LivePacketSniffer active on interface '{chosen_iface}' (AF_PACKET, ignore_ports={sorted(self.ignore_ports)})")
+            logger.info(f"📡 LivePacketSniffer active on interface '{chosen_iface}' (ignore_ports={sorted(self.ignore_ports)})")
             return True
         except Exception as e:
             self._running = False
